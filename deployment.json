@@ -1,6 +1,6 @@
 {
   "contractName": "SistemVerifikasiIjazah",
-  "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-  "network": "localhost",
-  "chainId": 31337
+  "address": "0x2A0aC92Ae18eC85E948D12159513835A4fF4dd66",
+  "network": "Sepolia",
+  "chainId": 11155111
 }
