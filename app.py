@@ -1382,17 +1382,19 @@ elif page == "Certificate List":
     )
     certificates, event_error, log_rpc = get_issued_certificates()
 
+    if not event_error and log_rpc == PUBLIC_SEPOLIA_LOG_RPC:
+        st.caption(
+            "Catatan: daftar ijazah dibaca melalui RPC publik Sepolia karena "
+            "RPC utama membatasi pencarian event (eth_getLogs). Isi "
+            "`LOG_RPC_URL` dengan RPC yang mendukung rentang blok lebar "
+            "(mis. Infura) untuk menghilangkan pesan ini."
+        )
+
     if event_error:
         st.error(f"Gagal membaca event penerbitan: {_redact(event_error)}")
         st.caption(
             "Pastikan RPC mengarah ke jaringan tempat kontrak ini di-deploy "
             "dan ABI sesuai dengan kontrak."
-        )
-    elif log_rpc and log_rpc != RPC_URL:
-        st.caption(
-            "Daftar ijazah dibaca melalui RPC cadangan "
-            f"{_mask_rpc_url(log_rpc)} karena RPC utama membatasi "
-            "pencarian event (eth_getLogs)."
         )
     elif certificates:
         search = st.text_input(
