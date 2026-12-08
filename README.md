@@ -285,6 +285,8 @@ APP_BASE_URL = "https://nama-aplikasi.streamlit.app"
 
 Jangan mengisi `ADMIN_PRIVATE_KEY` pada Secrets Streamlit Community Cloud. Transaksi tulis ditandatangani oleh wallet admin melalui MetaMask di browser.
 
+Panduan lengkap deploy, termasuk cara membuat API key Alchemy/Infura dan Etherscan, ada di `DEPLOY_STREAMLIT.md`.
+
 5. Klik Deploy dan tunggu proses instalasi selesai.
 
 Langkah 3 — Uji aplikasi online
