@@ -28,4 +28,10 @@ module.exports = {
       accounts: [process.env.DEPLOYER_PRIVATE_KEY],
     },
   },
+
+  etherscan: {
+    apiKey: {
+      sepolia: process.env.ETHERSCAN_API_KEY || "",
+    },
+  },
 };

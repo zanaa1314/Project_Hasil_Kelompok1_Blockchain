@@ -1,6 +1,5 @@
 import json
 import hashlib
-import os
 from pathlib import Path
 from datetime import datetime
 from io import BytesIO
@@ -10,6 +9,8 @@ from urllib.parse import quote
 import streamlit as st
 import streamlit.components.v2 as components
 from web3 import Web3
+
+from env_utils import first_setting, load_env_file
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
@@ -39,9 +40,8 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Konfigurasi sensitif dibaca dari environment variable, bukan ditulis di kode.
-RPC_URL = os.getenv("RPC_URL", "http://127.0.0.1:8545")
-ADMIN_PRIVATE_KEY = os.getenv("ADMIN_PRIVATE_KEY", "").strip()
+# Konfigurasi dibaca dari Streamlit secrets, environment variable, lalu .env.
+# File .env dan .streamlit/secrets.toml tidak di-commit (lihat .gitignore).
 PROJECT_DIR = Path(__file__).parent
 DEPLOYMENT_PATH = PROJECT_DIR / "deployment.json"
 ARTIFACT_PATH = (
@@ -51,6 +51,71 @@ ARTIFACT_PATH = (
     / "SistemVerifikasiIjazah.sol"
     / "SistemVerifikasiIjazah.json"
 )
+# artifacts/ di-gitignore. contracts/contract.json adalah salinan ABI yang
+# di-commit agar aplikasi tetap jalan di Streamlit Community Cloud.
+ABI_FALLBACK_PATH = PROJECT_DIR / "contracts" / "contract.json"
+
+load_env_file(PROJECT_DIR / ".env")
+
+
+def _setting(*names, default=""):
+    return first_setting(*names, secrets=st.secrets, default=default)
+
+
+def _read_deployment_file():
+    try:
+        with open(DEPLOYMENT_PATH, "r", encoding="utf-8") as file:
+            return json.load(file)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+_deployment_file = _read_deployment_file()
+
+# deployment.json menjadi sumber kebenaran untuk jaringan dan alamat kontrak.
+try:
+    DEPLOYMENT_CHAIN_ID = int(_deployment_file.get("chainId"))
+except (AttributeError, TypeError, ValueError):
+    DEPLOYMENT_CHAIN_ID = None
+
+# RPC dipilih otomatis sesuai jaringan pada deployment.json.
+if DEPLOYMENT_CHAIN_ID == 11155111:
+    RPC_URL = _setting("RPC_URL", "SEPOLIA_RPC_URL", default="")
+else:
+    RPC_URL = _setting("RPC_URL", default="http://127.0.0.1:8545")
+
+# ADMIN_PRIVATE_KEY adalah nama utama; DEPLOYER_PRIVATE_KEY dipakai sebagai
+# fallback agar konfigurasi deployment yang sudah ada tetap kompatibel.
+ADMIN_PRIVATE_KEY = _setting("ADMIN_PRIVATE_KEY", "DEPLOYER_PRIVATE_KEY")
+
+# Opsional: batasi pencarian event mulai block tertentu (penting di Sepolia).
+EVENT_FROM_BLOCK = 0
+if isinstance(_deployment_file, dict):
+    try:
+        EVENT_FROM_BLOCK = int(_deployment_file.get("deploymentBlock") or 0)
+    except (TypeError, ValueError):
+        EVENT_FROM_BLOCK = 0
+try:
+    EVENT_FROM_BLOCK = int(
+        _setting("EVENT_FROM_BLOCK", default=str(EVENT_FROM_BLOCK))
+    )
+except ValueError:
+    pass
+
+# Opsional: alamat dasar aplikasi untuk QR Code.
+APP_BASE_URL = _setting(
+    "APP_BASE_URL", default="http://localhost:8501"
+).rstrip("/")
+
+# Opsional: override alamat kontrak dari secrets/environment.
+CONTRACT_ADDRESS_OVERRIDE = _setting("CONTRACT_ADDRESS")
+
+if not RPC_URL:
+    st.error(
+        "RPC URL belum diatur. Untuk jaringan Sepolia, isi RPC_URL atau "
+        "SEPOLIA_RPC_URL pada file .env."
+    )
+    st.stop()
 
 NAVY = "#081426"
 NAVY_2 = "#0D1D33"
@@ -241,11 +306,50 @@ p {
 
 WALLET_JS = """
 export default function(component) {
-    const { parentElement, setStateValue } = component;
+    const { data, parentElement, setStateValue } = component;
+    const config = data || {};
     const button = parentElement.querySelector("#connect-wallet");
     const status = parentElement.querySelector("#wallet-status");
     let mounted = true;
-    const HARDHAT_CHAIN_ID = "0x7a69";
+
+    function targetChainHex() {
+        return String(config.chainIdHex || "").toLowerCase();
+    }
+
+    async function ensureNetwork() {
+        if (!window.ethereum) return "";
+        const current = await window.ethereum.request({method: "eth_chainId"});
+        const target = targetChainHex();
+        if (!target || current.toLowerCase() === target) return current;
+
+        status.textContent = "Meminta MetaMask berpindah ke " +
+            (config.chainName || "jaringan tujuan") + "...";
+        try {
+            await window.ethereum.request({
+                method: "wallet_switchEthereumChain",
+                params: [{chainId: target}]
+            });
+        } catch (error) {
+            if (error.code === 4902 && config.rpcUrl) {
+                await window.ethereum.request({
+                    method: "wallet_addEthereumChain",
+                    params: [{
+                        chainId: target,
+                        chainName: config.chainName || "Blockchain",
+                        nativeCurrency: config.nativeCurrency || {
+                            name: "Ether", symbol: "ETH", decimals: 18
+                        },
+                        rpcUrls: [config.rpcUrl],
+                        blockExplorerUrls: config.explorerUrl
+                            ? [config.explorerUrl] : []
+                    }]
+                });
+            } else {
+                throw error;
+            }
+        }
+        return await window.ethereum.request({method: "eth_chainId"});
+    }
 
     async function readWallet() {
         if (!window.ethereum) return;
@@ -260,41 +364,19 @@ export default function(component) {
             : "Wallet belum terhubung.";
     }
 
-    async function switchToHardhat() {
-        try {
-            await window.ethereum.request({
-                method: "wallet_switchEthereumChain",
-                params: [{chainId: HARDHAT_CHAIN_ID}]
-            });
-        } catch (error) {
-            if (error.code === 4902) {
-                await window.ethereum.request({
-                    method: "wallet_addEthereumChain",
-                    params: [{
-                        chainId: HARDHAT_CHAIN_ID,
-                        chainName: "Verifikasi Ijazah",
-                        nativeCurrency: {name: "Ether", symbol: "ETH", decimals: 18},
-                        rpcUrls: ["http://127.0.0.1:8545"]
-                    }]
-                });
-            } else {
-                throw error;
-            }
-        }
-    }
-
     async function connectWallet() {
         if (!window.ethereum) {
-            status.textContent = "MetaMask tidak ditemukan.";
+            status.textContent =
+                "MetaMask tidak ditemukan. Buka aplikasi di browser dengan ekstensi MetaMask.";
             return;
         }
         try {
-            status.textContent = "Meminta MetaMask berpindah ke jaringan Hardhat...";
-            await switchToHardhat();
+            status.textContent = "Memeriksa jaringan MetaMask...";
+            await ensureNetwork();
             await window.ethereum.request({method: "eth_requestAccounts"});
             await readWallet();
         } catch (error) {
-            status.textContent = "Koneksi gagal: " + error.message;
+            status.textContent = "Koneksi gagal: " + (error.message || error);
         }
     }
 
@@ -319,11 +401,126 @@ export default function(component) {
 }
 """
 
+TX_HTML = """
+<div>
+    <button id="send-tx" type="button">Konfirmasi &amp; Kirim via MetaMask</button>
+    <p id="tx-status">Transaksi akan ditandatangani oleh wallet MetaMask Anda.</p>
+</div>
+"""
+
+TX_CSS = WALLET_CSS
+
+TX_JS = """
+export default function(component) {
+    const { data, parentElement, setStateValue } = component;
+    const config = data || {};
+    const button = parentElement.querySelector("#send-tx");
+    const status = parentElement.querySelector("#tx-status");
+    let mounted = true;
+
+    function targetChainHex() {
+        return String(config.chainIdHex || "").toLowerCase();
+    }
+
+    async function ensureNetwork() {
+        if (!window.ethereum) return "";
+        const current = await window.ethereum.request({method: "eth_chainId"});
+        const target = targetChainHex();
+        if (!target || current.toLowerCase() === target) return current;
+
+        status.textContent = "Meminta MetaMask berpindah ke " +
+            (config.chainName || "jaringan tujuan") + "...";
+        try {
+            await window.ethereum.request({
+                method: "wallet_switchEthereumChain",
+                params: [{chainId: target}]
+            });
+        } catch (error) {
+            if (error.code === 4902 && config.rpcUrl) {
+                await window.ethereum.request({
+                    method: "wallet_addEthereumChain",
+                    params: [{
+                        chainId: target,
+                        chainName: config.chainName || "Blockchain",
+                        nativeCurrency: config.nativeCurrency || {
+                            name: "Ether", symbol: "ETH", decimals: 18
+                        },
+                        rpcUrls: [config.rpcUrl],
+                        blockExplorerUrls: config.explorerUrl
+                            ? [config.explorerUrl] : []
+                    }]
+                });
+            } else {
+                throw error;
+            }
+        }
+        return await window.ethereum.request({method: "eth_chainId"});
+    }
+
+    async function sendTransaction() {
+        if (!window.ethereum) {
+            status.textContent =
+                "MetaMask tidak ditemukan. Buka aplikasi di browser dengan ekstensi MetaMask.";
+            return;
+        }
+        if (!config.to || !config.data) {
+            status.textContent = "Data transaksi tidak lengkap.";
+            return;
+        }
+
+        try {
+            button.disabled = true;
+            await ensureNetwork();
+            const accounts = await window.ethereum.request({
+                method: "eth_requestAccounts"
+            });
+            if (!accounts || accounts.length === 0) {
+                throw new Error("Wallet belum terhubung.");
+            }
+            status.textContent = "Menunggu persetujuan MetaMask...";
+            const txHash = await window.ethereum.request({
+                method: "eth_sendTransaction",
+                params: [{
+                    from: accounts[0],
+                    to: config.to,
+                    data: config.data
+                }]
+            });
+            if (!mounted) return;
+            setStateValue("tx", {
+                hash: txHash, from: accounts[0], error: ""
+            });
+            status.textContent = "Transaksi dikirim: " + txHash;
+        } catch (error) {
+            if (!mounted) return;
+            setStateValue("tx", {
+                hash: "", from: "", error: String(error.message || error)
+            });
+            status.textContent = "Transaksi gagal: " + (error.message || error);
+            button.disabled = false;
+        }
+    }
+
+    button.addEventListener("click", sendTransaction);
+    return () => {
+        mounted = false;
+        button.removeEventListener("click", sendTransaction);
+    };
+}
+"""
+
 wallet_component = components.component(
     name="ijazah_metamask_wallet",
     html=WALLET_HTML,
     css=WALLET_CSS,
     js=WALLET_JS,
+)
+
+tx_component = components.component(
+    name="ijazah_metamask_transaction",
+    html=TX_HTML,
+    css=TX_CSS,
+    js=TX_JS,
 )
 
 
@@ -335,8 +532,16 @@ w3 = Web3(Web3.HTTPProvider(RPC_URL, request_kwargs={"timeout": 5}))
 
 if not w3.is_connected():
     st.error(
-        "Tidak dapat terhubung ke Hardhat Network. "
-        "Jalankan Hardhat Node terlebih dahulu dengan `npx hardhat node`."
+        f"Tidak dapat terhubung ke jaringan blockchain pada {RPC_URL}. "
+        "Pastikan node/RPC aktif dan konfigurasi RPC_URL benar."
+    )
+    st.stop()
+
+if DEPLOYMENT_CHAIN_ID is not None and w3.eth.chain_id != DEPLOYMENT_CHAIN_ID:
+    st.error(
+        f"Jaringan tidak cocok: RPC terhubung ke chain {w3.eth.chain_id}, "
+        f"sedangkan deployment.json tercatat untuk chain {DEPLOYMENT_CHAIN_ID}. "
+        "Periksa RPC_URL atau deployment.json."
     )
     st.stop()
 
@@ -344,24 +549,34 @@ if not DEPLOYMENT_PATH.exists():
     st.error("deployment.json tidak ditemukan. Periksa hasil deployment kontrak.")
     st.stop()
 
-try:
-    with open(DEPLOYMENT_PATH, "r", encoding="utf-8") as file:
-        deployment_data = json.load(file)
-    CONTRACT_ADDRESS = Web3.to_checksum_address(deployment_data["address"])
-except Exception as error:
-    st.error(f"Alamat kontrak pada deployment.json tidak valid: {error}")
+if not isinstance(_deployment_file, dict):
+    st.error("deployment.json tidak dapat dibaca atau formatnya tidak valid.")
     st.stop()
 
-if not ARTIFACT_PATH.exists():
+deployment_data = _deployment_file
+
+try:
+    CONTRACT_ADDRESS = Web3.to_checksum_address(
+        CONTRACT_ADDRESS_OVERRIDE or deployment_data["address"]
+    )
+except Exception as error:
+    st.error(f"Alamat kontrak tidak valid: {error}")
+    st.stop()
+
+# Di Streamlit Community Cloud folder artifacts/ tidak ikut ter-commit.
+# Gunakan salinan ABI pada contracts/contract.json sebagai fallback.
+ABI_PATH = ARTIFACT_PATH if ARTIFACT_PATH.exists() else ABI_FALLBACK_PATH
+if not ABI_PATH.exists():
     st.error(
-        "Artifact ABI tidak ditemukan pada:\n"
-        f"{ARTIFACT_PATH}\n"
-        "Pastikan nama folder dan file artifact sesuai dengan hasil compile."
+        "File ABI tidak ditemukan. Diperiksa pada:\n"
+        f"- {ARTIFACT_PATH}\n"
+        f"- {ABI_FALLBACK_PATH}\n"
+        "Jalankan `npx hardhat compile` atau pastikan contracts/contract.json ada."
     )
     st.stop()
 
 try:
-    with open(ARTIFACT_PATH, "r", encoding="utf-8") as file:
+    with open(ABI_PATH, "r", encoding="utf-8") as file:
         contract_artifact = json.load(file)
     CONTRACT_ABI = contract_artifact["abi"]
     contract = w3.eth.contract(address=CONTRACT_ADDRESS, abi=CONTRACT_ABI)
@@ -370,31 +585,67 @@ except Exception as error:
     st.error(f"Gagal memuat Smart Contract: {error}")
     st.stop()
 
-# Kunci admin wajib disediakan melalui environment variable.
+# Kunci admin bersifat opsional agar halaman verifikasi tetap dapat dipakai
+# tanpa akses admin. Penerbitan/pencabutan hanya aktif jika kunci valid.
 # Jangan pernah menaruh private key asli di source code atau GitHub.
-if not ADMIN_PRIVATE_KEY:
-    st.error(
-        "ADMIN_PRIVATE_KEY belum diatur. Atur melalui environment variable "
-        "sebelum menjalankan aplikasi."
-    )
-    st.stop()
+ADMIN_ACCOUNT = None
+SIGNER_ADDRESS = None
+SIGNER_AVAILABLE = False
+SIGNER_ERROR = ""
 
-try:
-    ADMIN_ACCOUNT = w3.eth.account.from_key(ADMIN_PRIVATE_KEY)
-    SIGNER_ADDRESS = Web3.to_checksum_address(ADMIN_ACCOUNT.address)
-    if SIGNER_ADDRESS != ADMIN_ADDRESS:
-        st.error(
-            "Private key yang dikonfigurasi bukan milik admin pada smart contract. "
-            "Periksa ADMIN_PRIVATE_KEY dan deployment.json."
+if not ADMIN_PRIVATE_KEY:
+    SIGNER_ERROR = (
+        "ADMIN_PRIVATE_KEY belum diatur. Transaksi tulis tetap dapat dilakukan "
+        "melalui MetaMask jika wallet admin terhubung ke jaringan yang benar."
+    )
+else:
+    try:
+        ADMIN_ACCOUNT = w3.eth.account.from_key(ADMIN_PRIVATE_KEY)
+        SIGNER_ADDRESS = Web3.to_checksum_address(ADMIN_ACCOUNT.address)
+        if SIGNER_ADDRESS != ADMIN_ADDRESS:
+            SIGNER_ERROR = (
+                "Private key yang dikonfigurasi bukan milik admin pada smart "
+                "contract. Periksa ADMIN_PRIVATE_KEY/DEPLOYER_PRIVATE_KEY dan "
+                "deployment.json."
+            )
+        else:
+            SIGNER_AVAILABLE = True
+    except Exception:
+        SIGNER_ERROR = (
+            "ADMIN_PRIVATE_KEY tidak valid. Periksa konfigurasi tanpa "
+            "membagikan kuncinya."
         )
-        st.stop()
-except Exception:
-    st.error("ADMIN_PRIVATE_KEY tidak valid. Periksa konfigurasi tanpa membagikan kuncinya.")
-    st.stop()
+
+
+# Konfigurasi jaringan yang dikirim ke komponen MetaMask di browser.
+# Jangan pernah mengirim RPC berisi API key ke browser; gunakan RPC publik.
+def build_wallet_config(chain_id, network_name):
+    if int(chain_id) == 11155111:
+        public_rpc = "https://rpc.sepolia.org"
+        explorer = "https://sepolia.etherscan.io"
+    else:
+        public_rpc = "http://127.0.0.1:8545"
+        explorer = ""
+    return {
+        "chainIdHex": hex(int(chain_id)),
+        "chainName": network_name or "Blockchain",
+        "rpcUrl": public_rpc,
+        "explorerUrl": explorer,
+        "nativeCurrency": {"name": "Ether", "symbol": "ETH", "decimals": 18},
+    }
+
+
+WALLET_CONFIG = build_wallet_config(
+    w3.eth.chain_id,
+    deployment_data.get("network", "Blockchain"),
+)
 
 
 def send_admin_transaction(function_call):
     """Bangun, tanda tangani, dan kirim transaksi menggunakan kunci admin lokal."""
+    if not SIGNER_AVAILABLE:
+        raise RuntimeError(SIGNER_ERROR or "Penandatangan admin belum tersedia.")
+
     nonce = w3.eth.get_transaction_count(SIGNER_ADDRESS, "pending")
     transaction = function_call.build_transaction({
         "from": SIGNER_ADDRESS,
@@ -416,12 +667,149 @@ def send_admin_transaction(function_call):
     )
     return w3.eth.send_raw_transaction(raw_transaction)
 
+
+def queue_metamask_transaction(label, calldata, success_message, nomor=""):
+    """Simpan transaksi yang akan ditandatangani MetaMask pada rerun berikutnya."""
+    if not (wallet_connected and is_admin):
+        st.error(
+            "Hubungkan wallet admin pada jaringan yang sesuai sebelum "
+            "mengirim transaksi."
+        )
+        return
+
+    st.session_state.pending_tx = {
+        "id": f"{label}-{datetime.now().strftime('%Y%m%d%H%M%S%f')}",
+        "label": label,
+        "to": CONTRACT_ADDRESS,
+        "data": calldata,
+        "success": success_message,
+        "nomor": nomor,
+    }
+    st.rerun()
+
+
+def render_pending_transaction():
+    """Tampilkan tombol kirim MetaMask dan proses receipt setelah ditandatangani."""
+    pending = st.session_state.get("pending_tx")
+    if not pending:
+        return
+
+    st.markdown("### Konfirmasi Transaksi MetaMask")
+    st.caption(
+        f"{pending['label']} akan ditandatangani oleh wallet admin di browser. "
+        "Private key tidak dikirim ke server."
+    )
+    st.code(
+        f"Contract : {pending['to']}\n"
+        f"Calldata : {pending['data'][:74]}..."
+    )
+
+    result = tx_component(
+        key=f"metamask_tx_{pending['id']}",
+        data={
+            "to": pending["to"],
+            "data": pending["data"],
+            "chainIdHex": WALLET_CONFIG["chainIdHex"],
+            "chainName": WALLET_CONFIG["chainName"],
+            "rpcUrl": WALLET_CONFIG["rpcUrl"],
+            "explorerUrl": WALLET_CONFIG["explorerUrl"],
+            "nativeCurrency": WALLET_CONFIG["nativeCurrency"],
+        },
+        default={"tx": {"hash": "", "from": "", "error": ""}},
+        on_tx_change=lambda: None,
+    )
+    tx_state = result.tx or {}
+
+    if tx_state.get("error"):
+        st.error(f"Transaksi ditolak atau gagal: {tx_state['error']}")
+        if st.button("Batalkan Transaksi", key=f"cancel_tx_{pending['id']}"):
+            st.session_state.pending_tx = None
+            st.rerun()
+        return
+
+    tx_hash = tx_state.get("hash", "")
+    if not tx_hash or tx_hash in st.session_state.processed_tx_hashes:
+        return
+
+    st.session_state.processed_tx_hashes.add(tx_hash)
+    try:
+        st.info("Transaksi dikirim. Menunggu konfirmasi blockchain...")
+        receipt = w3.eth.wait_for_transaction_receipt(tx_hash, timeout=180)
+        add_transaction_record(
+            pending["label"],
+            Web3.to_bytes(hexstr=tx_hash),
+            receipt,
+        )
+        message = pending["success"]
+        if receipt.status == 1 and pending.get("nomor"):
+            try:
+                token_id = contract.functions.getTokenId(
+                    pending["nomor"]
+                ).call()
+                message += f" Token ID NFT: {token_id}."
+            except Exception:
+                pass
+        st.session_state.last_tx_result = {
+            "status": receipt.status,
+            "hash": tx_hash,
+            "block": receipt.blockNumber,
+            "message": message,
+        }
+    except Exception as error:
+        st.session_state.last_tx_result = {
+            "status": 0,
+            "hash": tx_hash,
+            "block": None,
+            "message": f"Gagal menunggu konfirmasi transaksi: {error}",
+        }
+
+    st.session_state.pending_tx = None
+    st.rerun()
+
+
+def show_last_tx_result():
+    result = st.session_state.get("last_tx_result")
+    if not result:
+        return
+    if result["status"] == 1:
+        st.success(result["message"])
+        st.write("Transaction Hash:")
+        st.code(result["hash"])
+        if result["block"] is not None:
+            st.write(f"Block Number: **{result['block']}**")
+        st.caption(
+            "Transaksi ditandatangani oleh wallet MetaMask dan telah "
+            "dikonfirmasi oleh jaringan blockchain."
+        )
+    else:
+        st.error(result["message"])
+        st.code(result["hash"])
+    if st.button("Tutup Notifikasi", key="close_last_tx_result"):
+        st.session_state.last_tx_result = None
+        st.rerun()
+
+
+def write_access_mode():
+    """Tentukan jalur transaksi tulis: MetaMask, kunci server, atau tidak ada."""
+    if is_admin:
+        return "metamask"
+    if SIGNER_AVAILABLE and not wallet_connected:
+        return "server"
+    return None
+
+
 if "riwayat_verifikasi" not in st.session_state:
     st.session_state.riwayat_verifikasi = []
 if "transaksi_sesi" not in st.session_state:
     st.session_state.transaksi_sesi = []
 if "hash_pdf_sesi" not in st.session_state:
     st.session_state.hash_pdf_sesi = {}
+if "pending_tx" not in st.session_state:
+    st.session_state.pending_tx = None
+if "processed_tx_hashes" not in st.session_state:
+    st.session_state.processed_tx_hashes = set()
+if "last_tx_result" not in st.session_state:
+    st.session_state.last_tx_result = None
 
 
 # =========================================================
@@ -440,7 +828,7 @@ def get_issued_certificates():
     """Membaca event penerbitan dari node blockchain untuk membangun daftar."""
     try:
         logs = contract.events.IjazahDitambahkan.get_logs(
-            from_block=0,
+            from_block=EVENT_FROM_BLOCK,
             to_block="latest",
         )
         certificates = []
@@ -491,7 +879,7 @@ def show_tx_result(tx_hash, receipt, success_message):
         st.write("Transaction Hash:")
         st.code(tx_hash.hex())
         st.write(f"Block Number: **{receipt.blockNumber}**")
-        st.caption("Transaksi telah dikonfirmasi oleh Hardhat Network.")
+        st.caption("Transaksi telah dikonfirmasi oleh jaringan blockchain.")
     else:
         st.error("Transaksi gagal diproses oleh blockchain.")
 
@@ -581,6 +969,7 @@ def build_diploma_pdf(data, token_id, owner):
 
 wallet_result = wallet_component(
     key="ijazah_metamask",
+    data=WALLET_CONFIG,
     default={
         "wallet": {
             "address": "",
@@ -695,15 +1084,19 @@ with st.sidebar:
           <div style="margin-top:9px;font-size:11px;color:#A7BCD0;line-height:1.8;">
             Chain ID &nbsp; <b style="color:#EAF4FF;">{chain_id}</b><br>
             Latest Block &nbsp; <b style="color:#EAF4FF;">{block_number}</b><br>
-            Network &nbsp; <b style="color:#EAF4FF;">Hardhat Local</b>
+            Network &nbsp; <b style="color:#EAF4FF;">{network}</b>
           </div>
         </div>
         """.format(
             chain_id=w3.eth.chain_id,
             block_number=w3.eth.block_number,
+            network=deployment_data.get("network", "Blockchain"),
         ),
         unsafe_allow_html=True,
     )
+
+    if not SIGNER_AVAILABLE:
+        st.info(SIGNER_ERROR)
 
 
 # =========================================================
@@ -770,8 +1163,8 @@ elif page == "Certificate List":
     if event_error:
         st.error(f"Gagal membaca event penerbitan: {event_error}")
         st.caption(
-            "Pastikan node Hardhat yang aktif adalah node tempat kontrak ini "
-            "di-deploy dan ABI sesuai dengan kontrak."
+            "Pastikan RPC mengarah ke jaringan tempat kontrak ini di-deploy "
+            "dan ABI sesuai dengan kontrak."
         )
     elif certificates:
         search = st.text_input(
@@ -800,11 +1193,19 @@ elif page == "Issue Certificate":
         "Issue Certificate",
         "Terbitkan ijazah baru dan mint NFT kepada wallet pemilik.",
     )
+    show_last_tx_result()
 
-    if not is_admin:
+    access_mode = write_access_mode()
+    if access_mode is None:
         st.warning(
             "Fitur penerbitan hanya tersedia jika MetaMask terhubung "
-            "menggunakan wallet admin pada jaringan Hardhat."
+            "menggunakan wallet admin pada jaringan yang sesuai dengan "
+            "deployment.json."
+        )
+    elif access_mode == "metamask":
+        st.info(
+            "Transaksi akan ditandatangani oleh wallet admin melalui MetaMask. "
+            "Private key tidak disimpan di server."
         )
 
     with st.form("form_tambah_ijazah"):
@@ -848,7 +1249,7 @@ elif page == "Issue Certificate":
         st.session_state.hash_pdf_sesi[nomor.strip() or "belum_diisi"] = pdf_hash
 
     if submit_tambah:
-        if not is_admin:
+        if access_mode is None:
             st.error("Hanya wallet admin yang dapat menerbitkan ijazah.")
         elif not all([nama.strip(), nim.strip(), prodi.strip(), nomor.strip(), pemilik.strip()]):
             st.error("Semua data wajib diisi.")
@@ -857,30 +1258,51 @@ elif page == "Issue Certificate":
         elif int(tahun) < 1:
             st.error("Tahun lulus tidak valid.")
         else:
-            try:
-                pemilik_checksum = Web3.to_checksum_address(pemilik.strip())
-                tx_hash = send_admin_transaction(
-                    contract.functions.tambahIjazah(
+            pemilik_checksum = Web3.to_checksum_address(pemilik.strip())
+            if access_mode == "metamask":
+                calldata = contract.encode_abi(
+                    "tambahIjazah",
+                    args=[
                         nama.strip(),
                         nim.strip(),
                         prodi.strip(),
                         nomor.strip(),
                         int(tahun),
                         pemilik_checksum,
-                    )
+                    ],
                 )
-                st.info("Transaksi dikirim. Menunggu konfirmasi blockchain...")
-                receipt = w3.eth.wait_for_transaction_receipt(tx_hash)
-                add_transaction_record("Penerbitan Ijazah", tx_hash, receipt)
-                if receipt.status == 1:
-                    token_id = contract.functions.getTokenId(nomor.strip()).call()
-                    show_tx_result(tx_hash, receipt, "Ijazah berhasil diterbitkan!")
-                    st.metric("Token ID NFT", token_id)
-                else:
-                    st.error("Transaksi penerbitan gagal.")
-            except Exception as error:
-                st.error("Gagal menerbitkan ijazah.")
-                st.code(str(error))
+                queue_metamask_transaction(
+                    "Penerbitan Ijazah",
+                    calldata,
+                    "Ijazah berhasil diterbitkan!",
+                    nomor.strip(),
+                )
+            else:
+                try:
+                    tx_hash = send_admin_transaction(
+                        contract.functions.tambahIjazah(
+                            nama.strip(),
+                            nim.strip(),
+                            prodi.strip(),
+                            nomor.strip(),
+                            int(tahun),
+                            pemilik_checksum,
+                        )
+                    )
+                    st.info("Transaksi dikirim. Menunggu konfirmasi blockchain...")
+                    receipt = w3.eth.wait_for_transaction_receipt(tx_hash)
+                    add_transaction_record("Penerbitan Ijazah", tx_hash, receipt)
+                    if receipt.status == 1:
+                        token_id = contract.functions.getTokenId(nomor.strip()).call()
+                        show_tx_result(tx_hash, receipt, "Ijazah berhasil diterbitkan!")
+                        st.metric("Token ID NFT", token_id)
+                    else:
+                        st.error("Transaksi penerbitan gagal.")
+                except Exception as error:
+                    st.error("Gagal menerbitkan ijazah.")
+                    st.code(str(error))
+
+    render_pending_transaction()
 
 
 # =========================================================
@@ -1011,9 +1433,9 @@ elif page == "Verify Certificate":
             st.warning("Library QR Code belum terpasang. Jalankan: pip install qrcode[pil]")
         else:
             try:
-                # URL lokal ini akan membuka aplikasi dengan nomor terisi pada halaman verifikasi.
+                # URL ini akan membuka aplikasi dengan nomor terisi pada halaman verifikasi.
                 verify_url = (
-                    "http://localhost:8501/?verify=" + quote(nomor_qr.strip())
+                    APP_BASE_URL + "/?verify=" + quote(nomor_qr.strip())
                 )
                 qr_image = qrcode.make(verify_url)
 
@@ -1028,9 +1450,8 @@ elif page == "Verify Certificate":
                 )
                 st.code(verify_url)
                 st.caption(
-                    "URL localhost hanya dapat dibuka pada komputer yang menjalankan "
-                    "aplikasi. Untuk akses publik, ganti dengan domain aplikasi yang "
-                    "sudah dipublikasikan."
+                    "URL mengikuti APP_BASE_URL. Untuk akses publik, atur "
+                    "APP_BASE_URL ke domain aplikasi yang sudah dipublikasikan."
                 )
             except Exception as error:
                 st.error(f"Gagal membuat QR Code: {error}")
@@ -1049,6 +1470,7 @@ elif page == "Wallet & Transaction":
     st.markdown("### Hubungkan Wallet")
     wallet_result = wallet_component(
         key="ijazah_metamask_wallet_page",
+        data=WALLET_CONFIG,
         default={
             "wallet": {"address": "", "chainId": "", "connected": False}
         },
@@ -1068,9 +1490,9 @@ elif page == "Wallet & Transaction":
             st.success("Wallet MetaMask terhubung.")
             st.code(address_page)
             st.write(f"Chain ID MetaMask: **{chain_page}**")
-            st.write(f"Chain ID Hardhat: **{w3.eth.chain_id}**")
+            st.write(f"Chain ID Aplikasi: **{w3.eth.chain_id}**")
             if chain_page != w3.eth.chain_id:
-                st.error("Jaringan MetaMask dan Hardhat belum sesuai.")
+                st.error("Jaringan MetaMask dan jaringan aplikasi belum sesuai.")
             elif address_page == ADMIN_ADDRESS:
                 st.success("Wallet terhubung sebagai ADMIN.")
             else:
@@ -1109,10 +1531,10 @@ elif page == "Wallet & Transaction":
         st.info("Belum ada transaksi yang dilakukan melalui sesi aplikasi ini.")
 
     st.warning(
-        "Catatan keamanan: MetaMask digunakan untuk menghubungkan dan memeriksa wallet. "
-        "Transaksi aplikasi ditandatangani di sisi server menggunakan ADMIN_PRIVATE_KEY "
-        "yang disediakan melalui environment variable, bukan menggunakan akun unlocked "
-        "dari node Hardhat. Pastikan kunci tersebut hanya untuk jaringan pengujian lokal."
+        "Catatan keamanan: transaksi tulis ditandatangani oleh wallet admin "
+        "melalui MetaMask di browser. ADMIN_PRIVATE_KEY di server hanya dipakai "
+        "sebagai fallback untuk pengembangan lokal dan tidak diperlukan di "
+        "Streamlit Community Cloud. Jangan pernah membagikan private key."
     )
 
 
@@ -1125,8 +1547,16 @@ elif page == "Cabut Ijazah":
         "Pencabutan Ijazah",
         "Ubah status keabsahan ijazah melalui transaksi Smart Contract.",
     )
-    if not is_admin:
+    show_last_tx_result()
+
+    access_mode = write_access_mode()
+    if access_mode is None:
         st.warning("Pencabutan hanya dapat dilakukan oleh wallet admin.")
+    elif access_mode == "metamask":
+        st.info(
+            "Transaksi pencabutan akan ditandatangani oleh wallet admin "
+            "melalui MetaMask."
+        )
 
     with st.form("form_cabut_ijazah"):
         nomor_cabut = st.text_input("Nomor Ijazah")
@@ -1138,10 +1568,21 @@ elif page == "Cabut Ijazah":
         )
 
     if submit_cabut:
-        if not is_admin:
+        if access_mode is None:
             st.error("Hanya admin yang dapat mencabut ijazah.")
         elif not nomor_cabut.strip() or not alasan.strip():
             st.warning("Nomor ijazah dan alasan wajib diisi.")
+        elif access_mode == "metamask":
+            calldata = contract.encode_abi(
+                "cabutIjazah",
+                args=[nomor_cabut.strip(), alasan.strip()],
+            )
+            queue_metamask_transaction(
+                "Pencabutan Ijazah",
+                calldata,
+                "Ijazah berhasil dicabut.",
+                nomor_cabut.strip(),
+            )
         else:
             try:
                 tx_hash = send_admin_transaction(
@@ -1157,6 +1598,8 @@ elif page == "Cabut Ijazah":
             except Exception as error:
                 st.error("Gagal mencabut ijazah.")
                 st.code(str(error))
+
+    render_pending_transaction()
 
 
 # =========================================================

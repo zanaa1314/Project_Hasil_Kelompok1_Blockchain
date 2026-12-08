@@ -1,7 +1,14 @@
 node_modules
 .env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+.streamlit/secret.toml
+!.streamlit/secrets.toml.example
 
 .venv/*
+__pycache__/
+*.pyc
 # Hardhat files
 /cache
 /artifacts

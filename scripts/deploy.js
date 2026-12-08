@@ -1,4 +1,3 @@
-
 const hre = require("hardhat");
 const fs = require("fs");
 const path = require("path");
@@ -16,16 +15,27 @@ async function main() {
 
     const contractAddress = await contract.getAddress();
 
+    // Ambil metadata jaringan dan block deployment yang sebenarnya.
+    const network = await hre.ethers.provider.getNetwork();
+    const deploymentTx = contract.deploymentTransaction();
+    const receipt = deploymentTx ? await deploymentTx.wait() : null;
+    const [deployer] = await hre.ethers.getSigners();
+
     console.log("Deployment berhasil!");
     console.log("Nama Smart Contract: SistemVerifikasiIjazah");
     console.log("Alamat kontrak:", contractAddress);
+    console.log("Network:", hre.network.name);
+    console.log("Chain ID:", Number(network.chainId));
 
     // Simpan informasi deployment ke deployment.json
     const deploymentData = {
         contractName: "SistemVerifikasiIjazah",
         address: contractAddress,
-        network: "localhost",
-        chainId: 31337,
+        network: hre.network.name,
+        chainId: Number(network.chainId),
+        deploymentBlock: receipt ? receipt.blockNumber : null,
+        admin: deployer ? deployer.address : null,
+        deployedAt: new Date().toISOString(),
     };
 
     const deploymentPath = path.join(

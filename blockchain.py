@@ -1,7 +1,4 @@
 from block import Block
-from pathlib import Path
-from web3 import Web3
-from config import RPC_URL, EXPECTED_CHAIN_ID, CONTRACT_ADDRESS, ABI_PATH
 
 
 class Blockchain:

@@ -1,0 +1,7 @@
+# Dependensi aplikasi. Streamlit Community Cloud memasang file ini.
+# Sumber utama untuk pengembangan lokal: pyproject.toml + uv.lock
+streamlit==1.66.1
+web3==7.16.0
+reportlab==5.1.0
+qrcode[pil]==8.2
+pandas==3.1.0
