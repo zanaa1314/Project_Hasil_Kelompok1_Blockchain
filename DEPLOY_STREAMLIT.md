@@ -409,6 +409,8 @@ npm run verify:sepolia
 
 Kalau belum punya API key, buat di [https://etherscan.io/myapikey](https://etherscan.io/myapikey).
 
+Catatan: setelah muncul `Successfully submitted source code ... Waiting for verification result`, Hardhat menunggu antrean Etherscan. Biasanya 30 detik sampai beberapa menit, kadang lebih lama saat antrean padat. Selama source code sudah ter-submit, kontrak tetap akan terverifikasi walau terminal terlihat menggantung. Cek hasilnya di halaman **Contract** (harus ada centang hijau *Contract Source Code Verified*).
+
 ---
 
 ## 5. Troubleshooting
