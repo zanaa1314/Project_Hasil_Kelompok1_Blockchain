@@ -243,27 +243,74 @@ st.markdown(
         border-right: 1px solid #1C3855;
     }}
     [data-testid="stSidebar"] * {{ color: {TEXT}; }}
-    [data-testid="stSidebar"] [role="radiogroup"] {{
-        gap: 5px;
+    /* Navigasi sidebar */
+    [data-testid="stSidebar"] [data-testid="stRadioGroup"] {{
+        gap: 6px;
+        min-height: 0;
     }}
-    [data-testid="stSidebar"] [role="radiogroup"] label {{
-        background: transparent;
+    [data-testid="stSidebar"] [data-testid="stRadioOption"] {{
+        position: relative;
+        padding: 9px 26px 9px 14px;
         border: 1px solid transparent;
-        border-radius: 9px;
-        padding: 7px 10px;
-        transition: background .15s ease, border .15s ease;
+        border-radius: 11px;
+        background: rgba(255, 255, 255, 0.015);
+        transition: background .16s ease, border-color .16s ease,
+            transform .16s ease;
     }}
-    [data-testid="stSidebar"] [role="radiogroup"] label:hover {{
+    [data-testid="stSidebar"] [data-testid="stRadioOption"]:hover {{
         background: #102943;
         border-color: #214361;
+        transform: translateX(2px);
     }}
-    [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {{
-        background: linear-gradient(90deg, #123B55, #102943);
-        border-color: #1D7894;
+    /* Sembunyikan bulatan radio; ikon pada teks menjadi penanda menu. */
+    [data-testid="stSidebar"] [data-testid="stRadioOption"]
+        > div > div:first-child:not(:has(p)) {{
+        display: none;
     }}
-    [data-testid="stSidebar"] [role="radiogroup"] label p {{
-        font-size: 0.88rem;
+    [data-testid="stSidebar"] [data-testid="stRadioOption"] p {{
+        margin: 0;
+        font-size: 0.86rem;
         font-weight: 600;
+        letter-spacing: .2px;
+        color: #B9CEDF;
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadioOption"] p::first-letter {{
+        color: {CYAN};
+        font-size: 1rem;
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] {{
+        background: linear-gradient(
+            90deg,
+            rgba(32, 199, 232, .22),
+            rgba(32, 199, 232, .04)
+        );
+        border-color: rgba(32, 199, 232, .55);
+        box-shadow: 0 10px 22px -16px rgba(32, 199, 232, .9);
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"]::before {{
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 22%;
+        bottom: 22%;
+        width: 3px;
+        border-radius: 0 3px 3px 0;
+        background: {CYAN};
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"] p {{
+        color: {TEXT};
+        font-weight: 700;
+    }}
+    [data-testid="stSidebar"] [data-testid="stRadioOption"][data-selected="true"]::after {{
+        content: "›";
+        position: absolute;
+        right: 12px;
+        top: 50%;
+        transform: translateY(-50%);
+        color: {CYAN_LIGHT};
+        font-size: 1.05rem;
+        font-weight: 800;
+        line-height: 1;
     }}
     h1, h2, h3, h4 {{ color: {TEXT} !important; }}
     p, label, .stMarkdown {{ color: {TEXT}; }}
@@ -1197,8 +1244,15 @@ with st.sidebar:
     )
 
     st.markdown(
-        '<div style="font-size:10px;font-weight:800;letter-spacing:1.8px;'
-        'color:#6F8DAA;padding:5px 10px 8px 10px;">MENU UTAMA</div>',
+        """
+        <div style="display:flex;align-items:center;gap:10px;
+                    padding:6px 10px 10px 10px;">
+          <span style="font-size:10px;font-weight:800;letter-spacing:1.8px;
+                       color:#6F8DAA;">MENU UTAMA</span>
+          <span style="flex:1;height:1px;
+                       background:linear-gradient(90deg,#1C3855,transparent);"></span>
+        </div>
+        """,
         unsafe_allow_html=True,
     )
 
@@ -1230,7 +1284,7 @@ with st.sidebar:
     page = st.radio(
         "Navigasi",
         nav_items,
-        format_func=lambda item: f"{nav_icons.get(item, '•')}   {item}",
+        format_func=lambda item: f"{nav_icons.get(item, '•')}  {item}",
         label_visibility="collapsed",
     )
 
