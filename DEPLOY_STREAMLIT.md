@@ -422,7 +422,7 @@ Catatan: setelah muncul `Successfully submitted source code ... Waiting for veri
 | `Jaringan tidak cocok` | RPC bukan Sepolia, atau `deployment.json` bukan Sepolia | Samakan RPC dan `deployment.json` |
 | `File ABI tidak ditemukan` | `contracts/contract.json` tidak ada | Commit file tersebut, atau jalankan `npx hardhat compile` lalu `npm run export-abi` |
 | `Gagal membaca event penerbitan: 400 ... block range` | Alchemy Free tier membatasi `eth_getLogs` maksimal 10 blok | Aplikasi otomatis memakai RPC cadangan. Untuk hasil stabil, pakai Infura atau isi `LOG_RPC_URL` |
-| `ADMIN_PRIVATE_KEY belum diatur` | Normal di Cloud | Hubungkan wallet admin lewat MetaMask |
+| Tulisan kecil "Transaksi tulis ditandatangani wallet admin melalui MetaMask" di sidebar | Normal di Cloud, artinya tidak ada private key di server | Tidak perlu tindakan; hubungkan wallet admin lewat MetaMask |
 | MetaMask tidak ditemukan | Extension tidak aktif / browser tidak mendukung | Buka di Chrome/Brave/Firefox dengan MetaMask aktif |
 | Transaksi ditolak | Wallet bukan admin, jaringan salah, atau user menolak | Ganti ke wallet admin dan jaringan Sepolia |
 | QR Code mengarah ke localhost | `APP_BASE_URL` belum diisi | Isi dengan URL aplikasi Streamlit Cloud |

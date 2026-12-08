@@ -742,18 +742,21 @@ except Exception as error:
 ADMIN_ACCOUNT = None
 SIGNER_ADDRESS = None
 SIGNER_AVAILABLE = False
+SIGNER_CONFIG_ERROR = False
 SIGNER_ERROR = ""
 
 if not ADMIN_PRIVATE_KEY:
+    # Kondisi normal saat aplikasi dipublikasikan: tidak ada kunci di server.
     SIGNER_ERROR = (
-        "ADMIN_PRIVATE_KEY belum diatur. Transaksi tulis tetap dapat dilakukan "
-        "melalui MetaMask jika wallet admin terhubung ke jaringan yang benar."
+        "Transaksi tulis ditandatangani wallet admin melalui MetaMask di "
+        "browser. Private key tidak disimpan di server."
     )
 else:
     try:
         ADMIN_ACCOUNT = w3.eth.account.from_key(ADMIN_PRIVATE_KEY)
         SIGNER_ADDRESS = Web3.to_checksum_address(ADMIN_ACCOUNT.address)
         if SIGNER_ADDRESS != ADMIN_ADDRESS:
+            SIGNER_CONFIG_ERROR = True
             SIGNER_ERROR = (
                 "Private key yang dikonfigurasi bukan milik admin pada smart "
                 "contract. Periksa ADMIN_PRIVATE_KEY/DEPLOYER_PRIVATE_KEY dan "
@@ -762,6 +765,7 @@ else:
         else:
             SIGNER_AVAILABLE = True
     except Exception:
+        SIGNER_CONFIG_ERROR = True
         SIGNER_ERROR = (
             "ADMIN_PRIVATE_KEY tidak valid. Periksa konfigurasi tanpa "
             "membagikan kuncinya."
@@ -1317,8 +1321,10 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
-    if not SIGNER_AVAILABLE:
-        st.info(SIGNER_ERROR)
+    if SIGNER_CONFIG_ERROR:
+        st.warning(SIGNER_ERROR)
+    elif not SIGNER_AVAILABLE and not wallet_connected:
+        st.caption(SIGNER_ERROR)
 
 
 # =========================================================
