@@ -3,6 +3,10 @@
 import os
 from pathlib import Path
 
+# Key yang benar-benar dimuat dari file .env pada proses ini. Dipakai untuk
+# membedakan sumber konfigurasi saat menampilkan diagnosa.
+_ENV_FILE_KEYS = set()
+
 
 def load_env_file(path, override=False):
     """Muat pasangan KEY=VALUE dari file .env ke os.environ.
@@ -34,6 +38,12 @@ def load_env_file(path, override=False):
 
         if override or key not in os.environ:
             os.environ[key] = value
+            _ENV_FILE_KEYS.add(key)
+
+
+def env_file_keys():
+    """Nama key yang dimuat dari file .env, tanpa menampilkan nilainya."""
+    return frozenset(_ENV_FILE_KEYS)
 
 
 def first_env(*names, default=""):
@@ -45,12 +55,11 @@ def first_env(*names, default=""):
     return default
 
 
-def first_setting(*names, secrets=None, default=""):
-    """Kembalikan setting pertama dari Streamlit secrets atau environment.
+def first_setting_with_source(*names, secrets=None, default=""):
+    """Seperti ``first_setting``, tetapi juga mengembalikan sumber nilainya.
 
-    Streamlit Community Cloud menyimpan konfigurasi pada ``st.secrets``,
-    sedangkan pengembangan lokal biasanya memakai ``.env``/environment.
-    Urutan prioritas: secrets, lalu environment, lalu nilai default.
+    Sumber yang dikembalikan: ``streamlit secrets``, ``environment``,
+    ``.env``, atau ``default``. Nilai tidak pernah ditampilkan di UI.
     """
     for name in names:
         if secrets is not None:
@@ -61,9 +70,22 @@ def first_setting(*names, secrets=None, default=""):
             if value is not None:
                 value = str(value).strip()
                 if value:
-                    return value
+                    return value, "streamlit secrets"
 
         value = os.getenv(name, "").strip()
         if value:
-            return value
-    return default
+            return value, ".env" if name in _ENV_FILE_KEYS else "environment"
+    return default, "default"
+
+
+def first_setting(*names, secrets=None, default=""):
+    """Kembalikan setting pertama dari Streamlit secrets atau environment.
+
+    Streamlit Community Cloud menyimpan konfigurasi pada ``st.secrets``,
+    sedangkan pengembangan lokal biasanya memakai ``.env``/environment.
+    Urutan prioritas: secrets, lalu environment, lalu nilai default.
+    """
+    value, _source = first_setting_with_source(
+        *names, secrets=secrets, default=default
+    )
+    return value

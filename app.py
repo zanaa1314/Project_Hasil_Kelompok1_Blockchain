@@ -4,13 +4,13 @@ from pathlib import Path
 from datetime import datetime
 from io import BytesIO
 from xml.sax.saxutils import escape
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import streamlit as st
 import streamlit.components.v2 as components
 from web3 import Web3
 
-from env_utils import first_setting, load_env_file
+from env_utils import first_setting, first_setting_with_source, load_env_file
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
@@ -62,6 +62,81 @@ def _setting(*names, default=""):
     return first_setting(*names, secrets=st.secrets, default=default)
 
 
+def _setting_with_source(*names, default=""):
+    return first_setting_with_source(
+        *names, secrets=st.secrets, default=default
+    )
+
+
+def _secret_key_names():
+    """Nama key pada Streamlit secrets, tanpa menampilkan nilainya."""
+    try:
+        return sorted(str(name) for name in st.secrets.keys())
+    except Exception:
+        return []
+
+
+def _show_config_help():
+    """Tampilkan petunjuk lokasi konfigurasi saat RPC belum terbaca."""
+    with st.expander("Bantuan konfigurasi RPC"):
+        st.markdown(
+            "**Aplikasi online (Streamlit Community Cloud)** — buka "
+            "*Manage app* → *Settings* → *Secrets*, isi baris berikut, klik "
+            "**Save**, lalu **Reboot app**:"
+        )
+        st.code(
+            'SEPOLIA_RPC_URL = "https://eth-sepolia.g.alchemy.com/v2/API_KEY"',
+            language="toml",
+        )
+        st.markdown(
+            "**Komputer sendiri** — isi `SEPOLIA_RPC_URL=...` pada file "
+            "`.env` di folder project, lalu jalankan ulang "
+            "`uv run streamlit run app.py`."
+        )
+        st.write(
+            "File `.env` terdeteksi:",
+            (PROJECT_DIR / ".env").is_file(),
+        )
+        st.write(
+            "Nama key pada Streamlit secrets:",
+            _secret_key_names() or "belum ada",
+        )
+        st.write("chainId pada `deployment.json`:", DEPLOYMENT_CHAIN_ID)
+        st.caption(
+            "File `.env` tidak ikut ter-upload ke Streamlit Cloud karena "
+            "di-gitignore. Nilai key sengaja tidak ditampilkan."
+        )
+
+
+def _mask_rpc_url(url):
+    """Sembunyikan API key pada URL RPC sebelum ditampilkan ke pengguna."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "RPC terkonfigurasi"
+
+    if not parts.scheme or not parts.netloc:
+        return "RPC terkonfigurasi"
+
+    segments = [segment for segment in parts.path.split("/") if segment]
+    if segments:
+        segments[-1] = "***"
+
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = "***@" + netloc.rsplit("@", 1)[1]
+
+    return urlunsplit(
+        (
+            parts.scheme,
+            netloc,
+            "/" + "/".join(segments) if segments else "",
+            "***" if parts.query else "",
+            "",
+        )
+    )
+
+
 def _read_deployment_file():
     try:
         with open(DEPLOYMENT_PATH, "r", encoding="utf-8") as file:
@@ -80,9 +155,18 @@ except (AttributeError, TypeError, ValueError):
 
 # RPC dipilih otomatis sesuai jaringan pada deployment.json.
 if DEPLOYMENT_CHAIN_ID == 11155111:
-    RPC_URL = _setting("RPC_URL", "SEPOLIA_RPC_URL", default="")
+    RPC_URL, RPC_SOURCE = _setting_with_source("RPC_URL", "SEPOLIA_RPC_URL")
 else:
-    RPC_URL = _setting("RPC_URL", default="http://127.0.0.1:8545")
+    RPC_URL, RPC_SOURCE = _setting_with_source(
+        "RPC_URL", default="http://127.0.0.1:8545"
+    )
+
+RPC_SOURCE_LABEL = {
+    "streamlit secrets": "Streamlit secrets",
+    ".env": "file .env",
+    "environment": "environment variable",
+    "default": "default lokal",
+}.get(RPC_SOURCE, RPC_SOURCE)
 
 # ADMIN_PRIVATE_KEY adalah nama utama; DEPLOYER_PRIVATE_KEY dipakai sebagai
 # fallback agar konfigurasi deployment yang sudah ada tetap kompatibel.
@@ -110,11 +194,30 @@ APP_BASE_URL = _setting(
 # Opsional: override alamat kontrak dari secrets/environment.
 CONTRACT_ADDRESS_OVERRIDE = _setting("CONTRACT_ADDRESS")
 
+# Opsional: RPC khusus untuk membaca event (eth_getLogs). Berguna saat RPC
+# utama membatasi rentang blok, misalnya Alchemy Free tier (maksimal 10 blok).
+LOG_RPC_URL = _setting("LOG_RPC_URL")
+
+# Endpoint publik tanpa API key untuk cadangan pencarian event di Sepolia.
+PUBLIC_SEPOLIA_LOG_RPC = "https://ethereum-sepolia-rpc.publicnode.com"
+
+
+def _redact(text):
+    """Hapus URL RPC/API key dari pesan error sebelum ditampilkan."""
+    message = str(text)
+    for url in (LOG_RPC_URL, RPC_URL):
+        if url:
+            message = message.replace(url, _mask_rpc_url(url))
+    return message
+
+
 if not RPC_URL:
     st.error(
-        "RPC URL belum diatur. Untuk jaringan Sepolia, isi RPC_URL atau "
-        "SEPOLIA_RPC_URL pada file .env."
+        "RPC URL belum diatur. Isi `SEPOLIA_RPC_URL` (atau `RPC_URL`) pada "
+        "Streamlit Secrets jika aplikasi berjalan online, atau pada file "
+        "`.env` jika dijalankan di komputer sendiri."
     )
+    _show_config_help()
     st.stop()
 
 NAVY = "#081426"
@@ -532,8 +635,9 @@ w3 = Web3(Web3.HTTPProvider(RPC_URL, request_kwargs={"timeout": 5}))
 
 if not w3.is_connected():
     st.error(
-        f"Tidak dapat terhubung ke jaringan blockchain pada {RPC_URL}. "
-        "Pastikan node/RPC aktif dan konfigurasi RPC_URL benar."
+        f"Tidak dapat terhubung ke jaringan blockchain pada "
+        f"{_mask_rpc_url(RPC_URL)}. Pastikan node/RPC aktif dan konfigurasi "
+        "RPC_URL benar."
     )
     st.stop()
 
@@ -582,7 +686,7 @@ try:
     contract = w3.eth.contract(address=CONTRACT_ADDRESS, abi=CONTRACT_ABI)
     ADMIN_ADDRESS = Web3.to_checksum_address(contract.functions.admin().call())
 except Exception as error:
-    st.error(f"Gagal memuat Smart Contract: {error}")
+    st.error(f"Gagal memuat Smart Contract: {_redact(error)}")
     st.stop()
 
 # Kunci admin bersifat opsional agar halaman verifikasi tetap dapat dipakai
@@ -721,7 +825,7 @@ def render_pending_transaction():
     tx_state = result.tx or {}
 
     if tx_state.get("error"):
-        st.error(f"Transaksi ditolak atau gagal: {tx_state['error']}")
+        st.error(f"Transaksi ditolak atau gagal: {_redact(tx_state['error'])}")
         if st.button("Batalkan Transaksi", key=f"cancel_tx_{pending['id']}"):
             st.session_state.pending_tx = None
             st.rerun()
@@ -782,7 +886,7 @@ def show_last_tx_result():
             "dikonfirmasi oleh jaringan blockchain."
         )
     else:
-        st.error(result["message"])
+        st.error(_redact(result["message"]))
         st.code(result["hash"])
     if st.button("Tutup Notifikasi", key="close_last_tx_result"):
         st.session_state.last_tx_result = None
@@ -824,43 +928,105 @@ def get_ijazah(nomor):
     return contract.functions.lihatDataIjazah(nomor).call()
 
 
+def _contract_for_rpc(rpc_url):
+    """Kontrak dengan ABI yang sama, terhubung ke RPC tertentu."""
+    if rpc_url == RPC_URL:
+        return contract
+    provider = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 15}))
+    return provider.eth.contract(address=CONTRACT_ADDRESS, abi=CONTRACT_ABI)
+
+
+def _error_text(error):
+    """Gabungkan pesan error dengan body respons RPC bila ada."""
+    parts = [str(error)]
+    response = getattr(error, "response", None)
+    if response is not None:
+        try:
+            parts.append(str(response.text))
+        except Exception:
+            pass
+    return " ".join(part for part in parts if part)
+
+
+def _is_block_range_error(error):
+    """Deteksi penolakan eth_getLogs karena rentang blok terlalu besar."""
+    text = _error_text(error).lower()
+    return "block range" in text or "range should work" in text
+
+
+def _log_providers():
+    """Urutan RPC untuk pencarian event: LOG_RPC_URL, RPC utama, cadangan."""
+    urls = []
+    for url in (LOG_RPC_URL, RPC_URL):
+        if url and url not in urls:
+            urls.append(url)
+    if DEPLOYMENT_CHAIN_ID == 11155111 and PUBLIC_SEPOLIA_LOG_RPC not in urls:
+        urls.append(PUBLIC_SEPOLIA_LOG_RPC)
+    return urls
+
+
+def get_event_logs(event_name, from_block):
+    """Baca log event, dengan cadangan RPC bila penyedia membatasi rentang.
+
+    Mengembalikan (logs, error, nama_rpc). ``error`` sudah dibersihkan dari
+    URL/API key agar aman ditampilkan pada halaman publik.
+    """
+    to_block = "latest"
+    last_error = ""
+
+    for rpc_url in _log_providers():
+        try:
+            events = _contract_for_rpc(rpc_url).events
+            logs = getattr(events, event_name).get_logs(
+                from_block=from_block,
+                to_block=to_block,
+            )
+            return logs, None, rpc_url
+        except Exception as error:
+            last_error = _redact(_error_text(error))[:300]
+            if not _is_block_range_error(error):
+                break
+
+    return [], last_error, None
+
+
 def get_issued_certificates():
     """Membaca event penerbitan dari node blockchain untuk membangun daftar."""
-    try:
-        logs = contract.events.IjazahDitambahkan.get_logs(
-            from_block=EVENT_FROM_BLOCK,
-            to_block="latest",
-        )
-        certificates = []
-        seen = set()
-        for log in logs:
-            args = log["args"]
-            nomor = args["nomorIjazah"]
-            if nomor in seen:
-                continue
-            seen.add(nomor)
-            try:
-                data = get_ijazah(nomor)
-                terdaftar, dicabut, valid = get_status(nomor)
-                certificates.append({
-                    "Token ID": int(args["tokenId"]),
-                    "Nomor Ijazah": data[3],
-                    "Nama": data[0],
-                    "NIM": data[1],
-                    "Program Studi": data[2],
-                    "Tahun Lulus": int(data[4]),
-                    "Status": (
-                        "Dicabut" if dicabut else
-                        "Valid" if valid else
-                        "Tidak Valid"
-                    ),
-                })
-            except Exception:
-                continue
-        certificates.sort(key=lambda item: item["Token ID"])
-        return certificates, None
-    except Exception as error:
-        return [], str(error)
+    logs, event_error, log_rpc = get_event_logs(
+        "IjazahDitambahkan", EVENT_FROM_BLOCK
+    )
+    if event_error:
+        return [], event_error, None
+
+    certificates = []
+    seen = set()
+    for log in logs:
+        args = log["args"]
+        nomor = args["nomorIjazah"]
+        if nomor in seen:
+            continue
+        seen.add(nomor)
+        try:
+            data = get_ijazah(nomor)
+            terdaftar, dicabut, valid = get_status(nomor)
+            certificates.append({
+                "Token ID": int(args["tokenId"]),
+                "Nomor Ijazah": data[3],
+                "Nama": data[0],
+                "NIM": data[1],
+                "Program Studi": data[2],
+                "Tahun Lulus": int(data[4]),
+                "Status": (
+                    "Dicabut" if dicabut else
+                    "Valid" if valid else
+                    "Tidak Valid"
+                ),
+            })
+        except Exception:
+            continue
+
+    certificates.sort(key=lambda item: item["Token ID"])
+    return certificates, None, log_rpc
 
 
 def add_transaction_record(label, tx_hash, receipt):
@@ -1084,13 +1250,15 @@ with st.sidebar:
           <div style="margin-top:9px;font-size:11px;color:#A7BCD0;line-height:1.8;">
             Chain ID &nbsp; <b style="color:#EAF4FF;">{chain_id}</b><br>
             Latest Block &nbsp; <b style="color:#EAF4FF;">{block_number}</b><br>
-            Network &nbsp; <b style="color:#EAF4FF;">{network}</b>
+            Network &nbsp; <b style="color:#EAF4FF;">{network}</b><br>
+            Config &nbsp; <b style="color:#EAF4FF;">{config_source}</b>
           </div>
         </div>
         """.format(
             chain_id=w3.eth.chain_id,
             block_number=w3.eth.block_number,
             network=deployment_data.get("network", "Blockchain"),
+            config_source=RPC_SOURCE_LABEL,
         ),
         unsafe_allow_html=True,
     )
@@ -1109,7 +1277,7 @@ if page == "Dashboard":
         "Pusat informasi penerbitan dan verifikasi ijazah akademik.",
     )
 
-    certificates, event_error = get_issued_certificates()
+    certificates, event_error, _log_rpc = get_issued_certificates()
     total_ijazah = len(certificates)
     total_valid = sum(1 for item in certificates if item["Status"] == "Valid")
     total_dicabut = sum(1 for item in certificates if item["Status"] == "Dicabut")
@@ -1158,13 +1326,19 @@ elif page == "Certificate List":
         "Certificate List",
         "Daftar ijazah yang diterbitkan dan tercatat pada blockchain.",
     )
-    certificates, event_error = get_issued_certificates()
+    certificates, event_error, log_rpc = get_issued_certificates()
 
     if event_error:
-        st.error(f"Gagal membaca event penerbitan: {event_error}")
+        st.error(f"Gagal membaca event penerbitan: {_redact(event_error)}")
         st.caption(
             "Pastikan RPC mengarah ke jaringan tempat kontrak ini di-deploy "
             "dan ABI sesuai dengan kontrak."
+        )
+    elif log_rpc and log_rpc != RPC_URL:
+        st.caption(
+            "Daftar ijazah dibaca melalui RPC cadangan "
+            f"{_mask_rpc_url(log_rpc)} karena RPC utama membatasi "
+            "pencarian event (eth_getLogs)."
         )
     elif certificates:
         search = st.text_input(

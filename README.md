@@ -328,6 +328,8 @@ Beberapa hal yang perlu diperhatikan:
 - `deployment.json` menjadi sumber kebenaran untuk alamat kontrak, network, chain ID, block deployment, dan alamat admin.
 - `contracts/contract.json` adalah fallback ABI yang di-commit karena `artifacts/` di-gitignore dan tidak tersedia di Streamlit Community Cloud. Setelah mengubah kontrak, jalankan `npm run compile && npm run export-abi` agar fallback ABI ikut diperbarui.
 - Konfigurasi dibaca dari Streamlit secrets, lalu environment variable, lalu `.env`.
+- `LOG_RPC_URL` (opsional) dipakai khusus untuk membaca event `eth_getLogs`. Jika RPC utama membatasi rentang blok (misalnya Alchemy Free tier maksimal 10 blok), aplikasi otomatis memakai RPC publik Sepolia sebagai cadangan.
+- Pesan error yang tampil di aplikasi tidak menampilkan URL RPC lengkap, sehingga API key tidak bocor ke halaman publik.
 - Jaringan Hardhat lokal digunakan untuk kebutuhan pengembangan dan pengujian; Sepolia dapat dipakai dengan mengisi konfigurasi pada `.env` atau Streamlit secrets.
 - Data blockchain lokal dapat berubah atau hilang ketika jaringan lokal dibuat ulang.
 - Alamat kontrak diperbarui otomatis oleh `scripts/deploy.js` setiap kali deployment dilakukan.

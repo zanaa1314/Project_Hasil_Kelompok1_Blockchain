@@ -122,10 +122,10 @@ Cara membuat key ini ada di [bagian 2.4](#24-api-key-etherscan).
 APP_BASE_URL=http://localhost:8501
 
 # Mulai pencarian event dari block deployment Sepolia
-EVENT_FROM_BLOCK=12288087
+EVENT_FROM_BLOCK=12293449
 
 # Override alamat kontrak dari deployment.json
-CONTRACT_ADDRESS=0x2A0aC92Ae18eC85E948D12159513835A4fF4dd66
+CONTRACT_ADDRESS=0x234B5838d52Cbb92EA1720777b193f9f0DDdE70A
 ```
 
 `APP_BASE_URL` tidak boleh diakhiri garis miring. Aplikasi akan menghapusnya otomatis.
@@ -140,7 +140,7 @@ SEPOLIA_RPC_URL=https://eth-sepolia.g.alchemy.com/v2/API_KEY_ANDA
 APP_BASE_URL=http://localhost:8501
 
 # Event mulai dari block deployment
-EVENT_FROM_BLOCK=12288087
+EVENT_FROM_BLOCK=12293449
 
 # Opsional untuk deploy/verifikasi
 # DEPLOYER_PRIVATE_KEY=0x...
@@ -196,6 +196,8 @@ SEPOLIA_RPC_URL=https://eth-sepolia.g.alchemy.com/v2/xxxxx
 Tempel utuh sebagai nilai `SEPOLIA_RPC_URL`. Jangan hanya menyalin bagian `xxxxx`.
 
 Kalau tombol copy tidak ada, klik **Endpoints** lalu pilih **HTTPS** pada daftar endpoint.
+
+Catatan penting untuk Alchemy Free tier: paket gratis membatasi `eth_getLogs` maksimal **10 blok** per permintaan, sehingga halaman daftar ijazah bisa lambat atau memakai RPC cadangan. Aplikasi sudah otomatis beralih ke RPC publik saat hal ini terjadi, tetapi hasil paling stabil didapat dengan **Infura** (bagian 2.2) atau dengan mengisi `LOG_RPC_URL`.
 
 ### 2.2 API key RPC dari Infura (alternatif)
 
@@ -332,8 +334,8 @@ APP_BASE_URL = "https://nama-aplikasi.streamlit.app"
 Opsional:
 
 ```toml
-# CONTRACT_ADDRESS = "0x2A0aC92Ae18eC85E948D12159513835A4fF4dd66"
-# EVENT_FROM_BLOCK = 12288087
+# CONTRACT_ADDRESS = "0x234B5838d52Cbb92EA1720777b193f9f0DDdE70A"
+# EVENT_FROM_BLOCK = 12293449
 ```
 
 Yang **jangan** diisi di Cloud:
@@ -378,9 +380,9 @@ Kalau QR Code masih mengarah ke `localhost`, berarti `APP_BASE_URL` di Secrets b
 
 Kontrak saat ini:
 
-- Address: `0x2A0aC92Ae18eC85E948D12159513835A4fF4dd66`
+- Address: `0x234B5838d52Cbb92EA1720777b193f9f0DDdE70A`
 - Chain ID: `11155111`
-- Deployment block: `12288087`
+- Deployment block: `12293449`
 - Admin: `0x915C31ff84361d00e0419f65a28563BEca636a7c`
 
 Langkah verifikasi:
@@ -413,9 +415,11 @@ Kalau belum punya API key, buat di [https://etherscan.io/myapikey](https://ether
 
 | Pesan / masalah | Penyebab umum | Solusi |
 |---|---|---|
-| `RPC URL belum diatur` | `.env` tidak ada, atau Secrets Cloud belum diisi | Buat `.env` di root project, atau isi `SEPOLIA_RPC_URL` di Secrets |
+| `RPC URL belum diatur` di aplikasi online | Streamlit Cloud **tidak membaca `.env`** | Isi `SEPOLIA_RPC_URL` di **Settings > Secrets**, simpan, lalu Reboot app |
+| `RPC URL belum diatur` di lokal | `.env` tidak ada, salah nama file, atau nilainya kosong | Pastikan file bernama `.env` (bukan `.env.txt`) di folder yang sama dengan `app.py` |
 | `Jaringan tidak cocok` | RPC bukan Sepolia, atau `deployment.json` bukan Sepolia | Samakan RPC dan `deployment.json` |
 | `File ABI tidak ditemukan` | `contracts/contract.json` tidak ada | Commit file tersebut, atau jalankan `npx hardhat compile` lalu `npm run export-abi` |
+| `Gagal membaca event penerbitan: 400 ... block range` | Alchemy Free tier membatasi `eth_getLogs` maksimal 10 blok | Aplikasi otomatis memakai RPC cadangan. Untuk hasil stabil, pakai Infura atau isi `LOG_RPC_URL` |
 | `ADMIN_PRIVATE_KEY belum diatur` | Normal di Cloud | Hubungkan wallet admin lewat MetaMask |
 | MetaMask tidak ditemukan | Extension tidak aktif / browser tidak mendukung | Buka di Chrome/Brave/Firefox dengan MetaMask aktif |
 | Transaksi ditolak | Wallet bukan admin, jaringan salah, atau user menolak | Ganti ke wallet admin dan jaringan Sepolia |
@@ -423,6 +427,47 @@ Kalau belum punya API key, buat di [https://etherscan.io/myapikey](https://ether
 | `uv` tidak dikenali | PATH terminal belum diperbarui | Pakai `py -m uv ...` atau buka terminal baru |
 | Deploy Streamlit gagal | Path `app.py`, `requirements.txt`, atau Python version salah | Cek log deploy dan pastikan entry point `app.py` |
 | Halaman kosong setelah deploy | Secrets belum disimpan | Buka Settings > Secrets, simpan, lalu reboot app |
+
+### 5.1 Sudah isi `.env`, tapi tetap `RPC URL belum diatur`
+
+Penyebab paling sering: **aplikasi yang dibuka adalah versi online**, sedangkan `.env` hanya dibaca saat aplikasi berjalan di komputer sendiri.
+
+Cek cepat:
+
+| Yang dibuka | Membaca `.env`? | Yang harus diisi |
+|---|---|---|
+| `localhost:8501` (`uv run streamlit run app.py`) | Ya | `.env` |
+| `*.streamlit.app` | **Tidak** | Secrets di dashboard Streamlit |
+
+Langkah memperbaiki di Streamlit Cloud:
+
+1. Buka [https://share.streamlit.io](https://share.streamlit.io).
+2. Pilih aplikasi → **Manage app** (pojok kanan bawah).
+3. Buka **Settings** → **Secrets**.
+4. Tempel (format TOML, wajib pakai tanda kutip):
+
+```toml
+SEPOLIA_RPC_URL = "https://eth-sepolia.g.alchemy.com/v2/API_KEY_ANDA"
+APP_BASE_URL = "https://nama-aplikasi.streamlit.app"
+```
+
+5. Klik **Save**.
+6. Klik **Reboot app** (menu kanan atas). Tanpa reboot, nilai lama masih dipakai.
+7. Buka ulang aplikasi. Sidebar akan menampilkan **Config: Streamlit secrets**.
+
+Kalau masih gagal, buka expander **Bantuan konfigurasi RPC** pada halaman error. Di situ terlihat:
+
+- apakah file `.env` terdeteksi,
+- nama key yang ada di Secrets (tanpa menampilkan nilainya),
+- `chainId` yang dibaca dari `deployment.json`.
+
+Penyebab lain yang perlu dicek:
+
+- Secrets disimpan sebagai section, misalnya `[sepolia]` lalu `RPC_URL = "..."`. Aplikasi hanya membaca key di level paling atas.
+- Nilai masih placeholder `API_KEY_ANDA`, bukan key asli.
+- `.env` disimpan Notepad sebagai `.env.txt`.
+- `RPC_URL` diisi kosong (`RPC_URL=`) tetapi `SEPOLIA_RPC_URL` tidak diisi.
+- Aplikasi dijalankan dari folder lain, sehingga `.env` tidak ditemukan.
 
 ---
 

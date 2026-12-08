@@ -27,6 +27,8 @@
 - Admin key: `ADMIN_PRIVATE_KEY`, falling back to `DEPLOYER_PRIVATE_KEY`. A missing or mismatched key disables the server-side fallback, but read-only pages still work and MetaMask-signed writes still work.
 - Event replay starts at `deploymentBlock` or `EVENT_FROM_BLOCK`. Never reset it to 0 for Sepolia; the provider rejects genesis-range scans.
 - `APP_BASE_URL` controls the QR target (default `http://localhost:8501`); set it to the public app URL on Streamlit Cloud.
+- `LOG_RPC_URL` (optional) overrides the RPC used only for `eth_getLogs`. Alchemy's free tier caps `eth_getLogs` at a 10-block range, so `app.py` retries the scan on `PUBLIC_SEPOLIA_LOG_RPC` (`https://ethereum-sepolia-rpc.publicnode.com`) when the primary RPC rejects the range.
+- User-facing error text is passed through `_redact()`, which replaces RPC URLs with a masked form so API keys never reach the browser.
 - `runtime.txt` pins the Streamlit Community Cloud Python version. Keep `requirements.txt`, `deployment.json`, and `contracts/contract.json` committed for Cloud deploys.
 
 ## Contract / app invariants
