@@ -30,8 +30,7 @@ module.exports = {
   },
 
   etherscan: {
-    apiKey: {
-      sepolia: process.env.ETHERSCAN_API_KEY || "",
-    },
+    // Etherscan API V2 memakai satu key untuk semua jaringan.
+    apiKey: process.env.ETHERSCAN_API_KEY || "",
   },
 };
