@@ -1380,15 +1380,7 @@ elif page == "Certificate List":
         "Certificate List",
         "Daftar ijazah yang diterbitkan dan tercatat pada blockchain.",
     )
-    certificates, event_error, log_rpc = get_issued_certificates()
-
-    if not event_error and log_rpc == PUBLIC_SEPOLIA_LOG_RPC:
-        st.caption(
-            "Catatan: daftar ijazah dibaca melalui RPC publik Sepolia karena "
-            "RPC utama membatasi pencarian event (eth_getLogs). Isi "
-            "`LOG_RPC_URL` dengan RPC yang mendukung rentang blok lebar "
-            "(mis. Infura) untuk menghilangkan pesan ini."
-        )
+    certificates, event_error, _log_rpc = get_issued_certificates()
 
     if event_error:
         st.error(f"Gagal membaca event penerbitan: {_redact(event_error)}")
