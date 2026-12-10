@@ -1,5 +1,6 @@
 import json
 import hashlib
+import re
 from pathlib import Path
 from datetime import datetime
 from io import BytesIO
@@ -191,6 +192,19 @@ APP_BASE_URL = _setting(
     "APP_BASE_URL", default="http://localhost:8501"
 ).rstrip("/")
 
+
+# Nomor ijazah dari tautan QR (?verify=IJZ-001) dibuka langsung pada halaman
+# verifikasi agar hasilnya tidak perlu diklik manual.
+def _query_param(name):
+    """Ambil satu nilai query string sebagai teks yang sudah dirapikan."""
+    value = st.query_params.get(name, "")
+    if isinstance(value, list):
+        value = value[0] if value else ""
+    return str(value).strip()
+
+
+QR_VERIFY_NUMBER = _query_param("verify")
+
 # Opsional: override alamat kontrak dari secrets/environment.
 CONTRACT_ADDRESS_OVERRIDE = _setting("CONTRACT_ADDRESS")
 
@@ -199,7 +213,13 @@ CONTRACT_ADDRESS_OVERRIDE = _setting("CONTRACT_ADDRESS")
 LOG_RPC_URL = _setting("LOG_RPC_URL")
 
 # Endpoint publik tanpa API key untuk cadangan pencarian event di Sepolia.
-PUBLIC_SEPOLIA_LOG_RPC = "https://ethereum-sepolia-rpc.publicnode.com"
+# Beberapa penyedia memangkas histori lama, jadi dicoba berurutan.
+PUBLIC_SEPOLIA_LOG_RPCS = (
+    "https://sepolia.gateway.tenderly.co",
+    "https://rpc.sepolia.ethpandaops.io",
+    "https://1rpc.io/sepolia",
+    "https://sepolia.rpc.thirdweb.com",
+)
 
 
 def _redact(text):
@@ -678,7 +698,7 @@ tx_component = components.component(
 # 3. KONEKSI WEB3 DAN SMART CONTRACT
 # =========================================================
 
-w3 = Web3(Web3.HTTPProvider(RPC_URL, request_kwargs={"timeout": 5}))
+w3 = Web3(Web3.HTTPProvider(RPC_URL, request_kwargs={"timeout": 20}))
 
 if not w3.is_connected():
     st.error(
@@ -776,7 +796,7 @@ else:
 # Jangan pernah mengirim RPC berisi API key ke browser; gunakan RPC publik.
 def build_wallet_config(chain_id, network_name):
     if int(chain_id) == 11155111:
-        public_rpc = "https://rpc.sepolia.org"
+        public_rpc = "https://ethereum-sepolia-rpc.publicnode.com"
         explorer = "https://sepolia.etherscan.io"
     else:
         public_rpc = "http://127.0.0.1:8545"
@@ -839,6 +859,7 @@ def queue_metamask_transaction(label, calldata, success_message, nomor=""):
         "data": calldata,
         "success": success_message,
         "nomor": nomor,
+        "page": page,
     }
     st.rerun()
 
@@ -909,13 +930,17 @@ def render_pending_transaction():
             "hash": tx_hash,
             "block": receipt.blockNumber,
             "message": message,
+            "page": pending.get("page"),
         }
     except Exception as error:
         st.session_state.last_tx_result = {
             "status": 0,
             "hash": tx_hash,
             "block": None,
-            "message": f"Gagal menunggu konfirmasi transaksi: {error}",
+            "message": _clean_error(
+                error, "Gagal menunggu konfirmasi transaksi."
+            ),
+            "page": pending.get("page"),
         }
 
     st.session_state.pending_tx = None
@@ -924,7 +949,8 @@ def render_pending_transaction():
 
 def show_last_tx_result():
     result = st.session_state.get("last_tx_result")
-    if not result:
+    # Notifikasi hanya ditampilkan pada halaman tempat transaksi dibuat.
+    if not result or result.get("page") != page:
         return
     if result["status"] == 1:
         st.success(result["message"])
@@ -979,6 +1005,37 @@ def get_ijazah(nomor):
     return contract.functions.lihatDataIjazah(nomor).call()
 
 
+def render_verification_result(nomor):
+    """Tampilkan hasil verifikasi ijazah dan catat ke riwayat sesi."""
+    nomor_diperiksa = nomor.strip()
+    try:
+        valid = contract.functions.cekKeaslianData(nomor_diperiksa).call()
+        terdaftar, dicabut, status_valid = get_status(nomor_diperiksa)
+
+        if not terdaftar:
+            hasil = "Tidak ditemukan"
+            st.error("IJAZAH TIDAK DITEMUKAN")
+        elif dicabut:
+            hasil = "Sudah dicabut"
+            st.error("IJAZAH SUDAH DICABUT")
+        elif valid and status_valid:
+            hasil = "Valid"
+            st.success("IJAZAH VALID DAN TERCATAT DI BLOCKCHAIN")
+        else:
+            hasil = "Tidak valid"
+            st.warning("IJAZAH TIDAK VALID")
+
+        st.session_state.riwayat_verifikasi.insert(0, {
+            "Waktu": datetime.now().strftime("%d-%m-%Y %H:%M:%S"),
+            "Nomor Ijazah": nomor_diperiksa,
+            "Hasil": hasil,
+            "Block": w3.eth.block_number,
+        })
+    except Exception as error:
+        st.error("Verifikasi gagal.")
+        st.caption(_clean_error(error))
+
+
 def _contract_for_rpc(rpc_url):
     """Kontrak dengan ABI yang sama, terhubung ke RPC tertentu."""
     if rpc_url == RPC_URL:
@@ -999,10 +1056,19 @@ def _error_text(error):
     return " ".join(part for part in parts if part)
 
 
-def _is_block_range_error(error):
-    """Deteksi penolakan eth_getLogs karena rentang blok terlalu besar."""
-    text = _error_text(error).lower()
-    return "block range" in text or "range should work" in text
+def _clean_error(error, fallback="Terjadi kesalahan saat membaca data."):
+    """Ringkas error blockchain agar tidak menampilkan hex mentah di layar."""
+    text = " ".join(_redact(_error_text(error)).split())
+    if "execution reverted" in text:
+        reason = text.split("execution reverted", 1)[1].lstrip(":").strip()
+        for quote_char in ("'", '"'):
+            reason = reason.split(quote_char, 1)[0]
+        reason = reason.strip(" ,.")
+        if reason:
+            return f"{fallback} Alasan dari blockchain: {reason}."
+    if len(text) > 160:
+        text = text[:157] + "..."
+    return f"{fallback} Detail: {text}" if text else fallback
 
 
 def _log_providers():
@@ -1011,9 +1077,43 @@ def _log_providers():
     for url in (LOG_RPC_URL, RPC_URL):
         if url and url not in urls:
             urls.append(url)
-    if DEPLOYMENT_CHAIN_ID == 11155111 and PUBLIC_SEPOLIA_LOG_RPC not in urls:
-        urls.append(PUBLIC_SEPOLIA_LOG_RPC)
+    if DEPLOYMENT_CHAIN_ID == 11155111:
+        for url in PUBLIC_SEPOLIA_LOG_RPCS:
+            if url not in urls:
+                urls.append(url)
     return urls
+
+
+def _range_limit(error):
+    """Ambil batas rentang blok yang disebutkan penyedia RPC, bila ada."""
+    text = _error_text(error).lower()
+    for pattern in (r"(\d+)\s*blocks?\b", r"blocks?\s*(?:is|of|:)?\s*(\d+)"):
+        match = re.search(pattern, text)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _scan_logs_in_chunks(event_name, rpc_url, from_block, chunk_size):
+    """Pindai log per potongan blok untuk penyedia dengan batas rentang."""
+    provider = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 20}))
+    contract_rpc = provider.eth.contract(
+        address=CONTRACT_ADDRESS, abi=CONTRACT_ABI
+    )
+    events = contract_rpc.events
+    latest_block = provider.eth.block_number
+    logs = []
+    start = from_block
+    while start <= latest_block:
+        end = min(start + chunk_size - 1, latest_block)
+        logs.extend(
+            getattr(events, event_name).get_logs(
+                from_block=start,
+                to_block=end,
+            )
+        )
+        start = end + 1
+    return logs
 
 
 def get_event_logs(event_name, from_block):
@@ -1022,7 +1122,6 @@ def get_event_logs(event_name, from_block):
     Mengembalikan (logs, error, nama_rpc). ``error`` sudah dibersihkan dari
     URL/API key agar aman ditampilkan pada halaman publik.
     """
-    to_block = "latest"
     last_error = ""
 
     for rpc_url in _log_providers():
@@ -1030,13 +1129,24 @@ def get_event_logs(event_name, from_block):
             events = _contract_for_rpc(rpc_url).events
             logs = getattr(events, event_name).get_logs(
                 from_block=from_block,
-                to_block=to_block,
+                to_block="latest",
             )
             return logs, None, rpc_url
         except Exception as error:
             last_error = _redact(_error_text(error))[:300]
-            if not _is_block_range_error(error):
-                break
+            # Penyedia dengan batas rentang besar (misalnya 1000 blok) masih
+            # bisa dipakai lewat pemindaian bertahap. Batas kecil seperti 10
+            # blok menghasilkan terlalu banyak permintaan untuk sejarah panjang.
+            limit = _range_limit(error)
+            if limit and limit >= 500:
+                try:
+                    logs = _scan_logs_in_chunks(
+                        event_name, rpc_url, from_block, limit
+                    )
+                    return logs, None, rpc_url
+                except Exception as chunk_error:
+                    last_error = _redact(_error_text(chunk_error))[:300]
+            continue
 
     return [], last_error, None
 
@@ -1285,11 +1395,17 @@ with st.sidebar:
         "Riwayat Verifikasi": "◷",
     }
 
+    if "nav_page" not in st.session_state:
+        st.session_state.nav_page = (
+            "Verify Certificate" if QR_VERIFY_NUMBER else nav_items[0]
+        )
+
     page = st.radio(
         "Navigasi",
         nav_items,
         format_func=lambda item: f"{nav_icons.get(item, '•')}  {item}",
         label_visibility="collapsed",
+        key="nav_page",
     )
 
     st.markdown(
@@ -1436,6 +1552,14 @@ elif page == "Issue Certificate":
             "Private key tidak disimpan di server."
         )
 
+    # Uploader diletakkan di luar form agar hash PDF bisa dipreview sebelum
+    # tombol "Terbitkan Ijazah" ditekan.
+    uploaded_pdf = st.file_uploader(
+        "Unggah PDF ijazah (opsional, untuk menghitung SHA-256)",
+        type=["pdf"],
+        key="upload_issue_pdf",
+    )
+
     with st.form("form_tambah_ijazah"):
         col1, col2 = st.columns(2)
         with col1:
@@ -1453,11 +1577,6 @@ elif page == "Issue Certificate":
             )
             pemilik = st.text_input("Alamat Wallet Pemilik NFT")
 
-        uploaded_pdf = st.file_uploader(
-            "Unggah PDF ijazah (opsional, untuk menghitung SHA-256)",
-            type=["pdf"],
-            key="upload_issue_pdf",
-        )
         submit_tambah = st.form_submit_button(
             "Terbitkan Ijazah",
             type="primary",
@@ -1528,7 +1647,7 @@ elif page == "Issue Certificate":
                         st.error("Transaksi penerbitan gagal.")
                 except Exception as error:
                     st.error("Gagal menerbitkan ijazah.")
-                    st.code(str(error))
+                    st.caption(_clean_error(error))
 
     render_pending_transaction()
 
@@ -1594,7 +1713,7 @@ elif page == "Certificate Detail":
                     st.code(st.session_state.hash_pdf_sesi[nomor_bersih])
             except Exception as error:
                 st.error("Data ijazah tidak ditemukan atau gagal dibaca.")
-                st.caption(str(error))
+                st.caption(_clean_error(error))
 
 
 # =========================================================
@@ -1607,7 +1726,7 @@ elif page == "Verify Certificate":
         "Periksa keaslian ijazah berdasarkan nomor ijazah yang tercatat di blockchain.",
     )
 
-    query_verify = st.query_params.get("verify", "")
+    query_verify = _query_param("verify")
     nomor_cek = st.text_input(
         "Nomor Ijazah",
         value=query_verify,
@@ -1619,33 +1738,11 @@ elif page == "Verify Certificate":
         if not nomor_cek.strip():
             st.warning("Nomor ijazah wajib diisi.")
         else:
-            try:
-                nomor_diperiksa = nomor_cek.strip()
-                valid = contract.functions.cekKeaslianData(nomor_diperiksa).call()
-                terdaftar, dicabut, status_valid = get_status(nomor_diperiksa)
-
-                if not terdaftar:
-                    hasil = "Tidak ditemukan"
-                    st.error("IJAZAH TIDAK DITEMUKAN")
-                elif dicabut:
-                    hasil = "Sudah dicabut"
-                    st.error("IJAZAH SUDAH DICABUT")
-                elif valid and status_valid:
-                    hasil = "Valid"
-                    st.success("IJAZAH VALID DAN TERCATAT DI BLOCKCHAIN")
-                else:
-                    hasil = "Tidak valid"
-                    st.warning("IJAZAH TIDAK VALID")
-
-                st.session_state.riwayat_verifikasi.insert(0, {
-                    "Waktu": datetime.now().strftime("%d-%m-%Y %H:%M:%S"),
-                    "Nomor Ijazah": nomor_diperiksa,
-                    "Hasil": hasil,
-                    "Block": w3.eth.block_number,
-                })
-            except Exception as error:
-                st.error("Verifikasi gagal.")
-                st.caption(str(error))
+            render_verification_result(nomor_cek)
+    elif query_verify and st.session_state.get("qr_verified") != query_verify:
+        # Tautan QR langsung menampilkan hasil tanpa perlu klik tombol.
+        st.session_state.qr_verified = query_verify
+        render_verification_result(query_verify)
 
     st.divider()
     st.markdown("### Verifikasi menggunakan QR Code")
@@ -1673,7 +1770,7 @@ elif page == "Verify Certificate":
 
                 st.image(
                     qr_buffer.getvalue(),
-                    caption="QR Code menuju halaman verifikasi lokal",
+                    caption="Pindai QR Code untuk membuka halaman verifikasi",
                     width=250
                 )
                 st.code(verify_url)
@@ -1825,7 +1922,7 @@ elif page == "Cabut Ijazah":
                 show_tx_result(tx_hash, receipt, "Ijazah berhasil dicabut.")
             except Exception as error:
                 st.error("Gagal mencabut ijazah.")
-                st.code(str(error))
+                st.caption(_clean_error(error))
 
     render_pending_transaction()
 
@@ -1854,7 +1951,7 @@ elif page == "Informasi NFT":
                 st.code(CONTRACT_ADDRESS)
             except Exception as error:
                 st.error("NFT tidak ditemukan.")
-                st.caption(str(error))
+                st.caption(_clean_error(error))
 
 
 # =========================================================
@@ -1895,7 +1992,7 @@ elif page == "Cetak Ijazah":
                     )
             except Exception as error:
                 st.error("Gagal membuat dokumen ijazah.")
-                st.caption(str(error))
+                st.caption(_clean_error(error))
 
 
 # =========================================================

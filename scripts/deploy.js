@@ -27,11 +27,16 @@ async function main() {
     console.log("Network:", hre.network.name);
     console.log("Chain ID:", Number(network.chainId));
 
+    // Nama network ditulis dengan huruf depan kapital agar tampilan di UI
+    // konsisten dengan deployment.json yang sudah ada.
+    const networkLabel =
+        hre.network.name.charAt(0).toUpperCase() + hre.network.name.slice(1);
+
     // Simpan informasi deployment ke deployment.json
     const deploymentData = {
         contractName: "SistemVerifikasiIjazah",
         address: contractAddress,
-        network: hre.network.name,
+        network: networkLabel,
         chainId: Number(network.chainId),
         deploymentBlock: receipt ? receipt.blockNumber : null,
         admin: deployer ? deployer.address : null,
